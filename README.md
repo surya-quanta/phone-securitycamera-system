@@ -76,8 +76,7 @@ For security, set your viewer password through environment variables before laun
 | `CAM_PORT` | `8000` | Primary HTTP port for PC viewers and KaiOS camera nodes. |
 | `CAM_HTTPS_PORT` | `8443` | Parallel HTTPS port automatically enabled for modern Android camera nodes. |
 
-#Also download and and add the ffmpeg/bin location to path variables in Windows.
-#ffmpeg is usually already available by default on Linux
+
 Launch the server on your LAN:
 
 ```bash
