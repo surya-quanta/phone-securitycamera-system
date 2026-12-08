@@ -1,0 +1,1373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Security Camera V7.4 — Universal Phone Node</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+    <style>
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+        html, body {
+            background-color: #000000 !important;
+            color: #64748b;
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+            user-select: none;
+        }
+
+        #video { display: none; }
+
+        .stage {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            padding: 18px;
+            text-align: center;
+            transition: opacity 0.45s ease;
+        }
+
+        .stage.stealth { opacity: 0.14; }
+        .stage.blackout { opacity: 0.02; }
+
+        .status-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #ef4444;
+            margin-bottom: 12px;
+            transition: background 0.3s;
+        }
+
+        .status-dot.connected { background: #22c55e; }
+        .status-dot.transmitting { background: #ef4444; box-shadow: 0 0 12px #ef4444; }
+        .status-dot.eco { background: #f59e0b; }
+
+        #statusText {
+            font-size: 16px;
+            font-weight: 700;
+            color: #cbd5e1;
+            margin-bottom: 8px;
+        }
+
+        .telemetry {
+            font-size: 12px;
+            color: #64748b;
+            line-height: 1.65;
+            max-width: 340px;
+        }
+
+        .action-card {
+            display: none;
+            margin-top: 16px;
+            background: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 10px;
+            padding: 14px;
+            max-width: 340px;
+            width: 100%;
+            text-align: center;
+        }
+
+        .action-card.visible { display: block; }
+
+        .action-card-title {
+            color: #f8fafc;
+            font-size: 14px;
+            font-weight: 700;
+            margin-bottom: 6px;
+        }
+
+        .action-card-desc {
+            color: #94a3b8;
+            font-size: 12px;
+            line-height: 1.5;
+            margin-bottom: 12px;
+            word-break: break-word;
+        }
+
+        .action-card-buttons {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .controls {
+            margin-top: 18px;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 8px;
+            max-width: 350px;
+        }
+
+        .btn {
+            background: #111827;
+            color: #cbd5e1;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 10px 14px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .btn.primary { background: #2563eb; border-color: #3b82f6; color: #ffffff; }
+        .btn.success { background: #16a34a; border-color: #22c55e; color: #ffffff; }
+        .btn:active { opacity: 0.85; }
+
+        .hint {
+            position: fixed;
+            bottom: 12px;
+            left: 0;
+            right: 0;
+            text-align: center;
+            font-size: 11px;
+            color: #334155;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <video id="video" autoplay playsinline muted></video>
+
+    <div class="stage" id="stage">
+        <div class="status-dot" id="statusDot"></div>
+        <div id="statusText">Initializing Camera Node...</div>
+        <div class="telemetry" id="telemetryText">
+            Link: Connecting • Battery: --% • Mode: Normal
+        </div>
+
+        <div class="action-card" id="actionCard">
+            <div class="action-card-title" id="actionCardTitle">Camera Permission Required</div>
+            <div class="action-card-desc" id="actionCardDesc">
+                Tap below to grant camera and microphone access.
+            </div>
+            <div class="action-card-buttons">
+                <button class="btn success" id="switchHttpsBtn" style="display:none;" onclick="openHttpsMode(event)">
+                    🔒 Switch to Secure HTTPS
+                </button>
+                <button class="btn primary" id="grantPermBtn" onclick="userRequestCamera(event)">
+                    📷 Grant Camera Permission
+                </button>
+            </div>
+        </div>
+
+        <div class="controls" id="controlsPanel">
+            <button class="btn" onclick="manualReconnect(event)">↻ Reconnect</button>
+            <button class="btn" onclick="switchCamera(event)">🔄 Flip Lens</button>
+            <button class="btn" onclick="restartCamera(event)">📷 Reset Cam</button>
+            <button class="btn" onclick="toggleBlackout(event)" id="blackoutBtn">🌑 Blackout</button>
+            <button class="btn" onclick="safePageReload('manual', event)">⚡ Full Refresh</button>
+        </div>
+    </div>
+
+    <div class="hint" id="hintText">Tap screen to wake controls • Auto-dims to save battery</div>
+
+    <script>
+        // ==========================================
+        // DOM & CANVAS SETUP
+        // ==========================================
+        var video = document.getElementById("video");
+        var stage = document.getElementById("stage");
+        var statusDot = document.getElementById("statusDot");
+        var statusText = document.getElementById("statusText");
+        var telemetryText = document.getElementById("telemetryText");
+        var blackoutBtn = document.getElementById("blackoutBtn");
+        var actionCard = document.getElementById("actionCard");
+        var actionCardTitle = document.getElementById("actionCardTitle");
+        var actionCardDesc = document.getElementById("actionCardDesc");
+        var switchHttpsBtn = document.getElementById("switchHttpsBtn");
+        var grantPermBtn = document.getElementById("grantPermBtn");
+
+        var motionCanvas = document.createElement("canvas");
+        motionCanvas.width = 64;
+        motionCanvas.height = 48;
+        var motionCtx = motionCanvas.getContext("2d");
+
+        var streamCanvas = document.createElement("canvas");
+        var streamCtx = streamCanvas.getContext("2d");
+
+        // ==========================================
+        // ENVIRONMENT & COMPATIBILITY HELPERS
+        // ==========================================
+        var ua = navigator.userAgent || "";
+        var isKaiOS = /KaiOS|Gecko\/48\.0|LYF\//i.test(ua);
+        var isAndroid = !isKaiOS && /Android/i.test(ua);
+        var detectedHttpsPort = null;
+
+        function httpGetJson(url, onSuccess, onError) {
+            try {
+                var xhr = new XMLHttpRequest();
+                xhr.open("GET", url, true);
+                xhr.timeout = 6000;
+                xhr.onreadystatechange = function() {
+                    if (xhr.readyState === 4) {
+                        if (xhr.status >= 200 && xhr.status < 300) {
+                            try { onSuccess(JSON.parse(xhr.responseText)); }
+                            catch (e) { if (onError) onError(e); }
+                        } else if (onError) {
+                            onError(new Error("HTTP " + xhr.status));
+                        }
+                    }
+                };
+                xhr.onerror = function() { if (onError) onError(new Error("Network error")); };
+                xhr.ontimeout = function() { if (onError) onError(new Error("Timeout")); };
+                xhr.send();
+            } catch (e) {
+                if (onError) onError(e);
+            }
+        }
+
+        function isLanHttpOrigin() {
+            var host = window.location.hostname;
+            var isLocal = (host === "localhost" || host === "127.0.0.1" || host === "::1");
+            return window.location.protocol === "http:" && !isLocal;
+        }
+
+        function hasModernMediaAPI() {
+            return Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function");
+        }
+
+        function getLegacyUserMediaFn() {
+            return (
+                navigator.getUserMedia ||
+                navigator.webkitGetUserMedia ||
+                navigator.mozGetUserMedia ||
+                navigator.msGetUserMedia ||
+                null
+            );
+        }
+
+        function requestUserMediaCompat(constraints) {
+            return new Promise(function(resolve, reject) {
+                if (hasModernMediaAPI()) {
+                    try { navigator.mediaDevices.getUserMedia(constraints).then(resolve, reject); }
+                    catch (syncErr) { reject(syncErr); }
+                    return;
+                }
+                var legacyFn = getLegacyUserMediaFn();
+                if (legacyFn) {
+                    try { legacyFn.call(navigator, constraints, resolve, reject); }
+                    catch (syncLegacyErr) { reject(syncLegacyErr); }
+                    return;
+                }
+                var err = new Error(isLanHttpOrigin() ? "SECURE_CONTEXT_REQUIRED" : "CAMERA_API_UNAVAILABLE");
+                err.name = isLanHttpOrigin() ? "SecurityError" : "NotSupportedError";
+                reject(err);
+            });
+        }
+
+        function probeHttpsPort(callback) {
+            httpGetJson(
+                "/api/health?_=" + Date.now(),
+                function(data) {
+                    if (data && data.https_port) detectedHttpsPort = data.https_port;
+                    if (data && typeof data.server_wdr === "boolean") {
+                        expState.applyClientLut = !data.server_wdr;
+                        expState.serverDrawsOverlay = data.server_wdr;
+                    }
+                    if (callback) callback(detectedHttpsPort);
+                },
+                function() { if (callback) callback(detectedHttpsPort); }
+            );
+        }
+
+        function showActionCard(title, desc, showHttpsOption, showGrantBtn) {
+            actionCardTitle.textContent = title;
+            actionCardDesc.textContent = desc;
+            switchHttpsBtn.style.display = showHttpsOption ? "block" : "none";
+            grantPermBtn.style.display = showGrantBtn ? "block" : "none";
+            actionCard.classList.add("visible");
+            isBlackout = false;
+            stage.classList.remove("stealth");
+            stage.classList.remove("blackout");
+            clearTimeout(dimTimer);
+        }
+
+        function hideActionCard() {
+            actionCard.classList.remove("visible");
+            wakeHUDTemporarily();
+        }
+
+        function openHttpsMode(event) {
+            if (event) event.stopPropagation();
+            var port = detectedHttpsPort || 8443;
+            window.location.href = "https://" + window.location.hostname + ":" + port + window.location.pathname;
+        }
+
+        // ==========================================
+        // SMART EXPOSURE, TOE-SAFE WDR LUT & STATE
+        // ==========================================
+        var MOTION_HOLD_MS = 5000;
+        var RELOAD_COOLDOWN_MS = 120000;
+
+        var motionSensitivity = 50;
+        var forceStream = false;
+
+        var hwCaps = {
+            platform: isKaiOS ? "KaiOS" : (isAndroid ? "Android" : "Other"),
+            has_ev: false,
+            ev_min: 0,
+            ev_max: 0,
+            ev_step: 0.25,
+            has_brightness: false,
+            br_min: 0,
+            br_max: 0,
+            br_step: 1,
+            has_continuous_mode: false
+        };
+
+        var expState = {
+            ev: 0,
+            brightness: null,
+            swGamma: 1.0,
+            swGain: 1.0,
+            applyClientLut: true,
+            serverDrawsOverlay: false,
+            nightBoostActive: false,
+            modeLabel: "Auto"
+        };
+
+        var lastAppliedEv = null;
+        var lastAppliedBr = null;
+        var exposureSettleUntil = 0;
+        var cameraWarmupUntil = 0;
+        var lastTelemetrySentTs = 0;
+
+        var toneLut = new Uint8Array(256);
+        var toneLutKey = "";
+        var clientLutTooSlow = false;
+
+        function rebuildToneLut(gamma, gain) {
+            var key = gamma.toFixed(2) + "_" + gain.toFixed(2);
+            if (key === toneLutKey) return;
+            toneLutKey = key;
+
+            var invGamma = 1.0 / Math.max(0.45, gamma);
+            var g = Math.max(0.5, gain);
+            var eps = 0.045;
+            var baseZero = Math.pow(eps, invGamma);
+            var denom = Math.pow(1.0 + eps, invGamma) - baseZero;
+
+            for (var i = 0; i < 256; i++) {
+                var u = i / 255.0;
+                if (g > 1.0) {
+                    u = (u * g) / (1.0 + u * (g - 1.0));
+                } else if (g < 1.0) {
+                    u = u * g;
+                }
+                u = Math.max(0.0, Math.min(1.0, u));
+                var out = (Math.pow(u + eps, invGamma) - baseZero) / denom;
+                toneLut[i] = Math.max(0, Math.min(255, Math.round(out * 255.0)));
+            }
+        }
+        rebuildToneLut(1.0, 1.0);
+
+        function analyzeRawFrameLuma(rgbaData) {
+            var hist = new Uint16Array(256);
+            var pixelCount = rgbaData.length >> 2;
+            var sum = 0;
+            for (var i = 0; i < rgbaData.length; i += 4) {
+                var y = (rgbaData[i] * 77 + rgbaData[i + 1] * 150 + rgbaData[i + 2] * 29) >> 8;
+                hist[y]++;
+                sum += y;
+            }
+
+            var pctVal = function(p) {
+                var target = pixelCount * p;
+                var acc = 0;
+                for (var b = 0; b < 256; b++) {
+                    acc += hist[b];
+                    if (acc >= target) return b;
+                }
+                return 255;
+            };
+
+            var p25 = pctVal(0.25);
+            var p50 = pctVal(0.50);
+            var p90 = pctVal(0.90);
+            var clipped = 0;
+            for (var c = 248; c < 256; c++) clipped += hist[c];
+
+            var outP25 = expState.applyClientLut ? toneLut[p25] : p25;
+            var outP50 = expState.applyClientLut ? toneLut[p50] : p50;
+
+            return {
+                mean: sum / (pixelCount || 1),
+                p25: p25,
+                p50: p50,
+                p90: p90,
+                raw_effective: 0.65 * p50 + 0.35 * p25,
+                out_effective: 0.65 * outP50 + 0.35 * outP25,
+                raw_clipped_pct: (clipped / (pixelCount || 1)) * 100.0
+            };
+        }
+
+        function applyClientToneMap() {
+            var needsCurve = Math.abs(expState.swGamma - 1.0) >= 0.03 || Math.abs(expState.swGain - 1.0) >= 0.03;
+            if (!expState.applyClientLut || !needsCurve) return;
+
+            rebuildToneLut(expState.swGamma, expState.swGain);
+
+            if (!clientLutTooSlow) {
+                try {
+                    var t0 = Date.now();
+                    var imgData = streamCtx.getImageData(0, 0, streamCanvas.width, streamCanvas.height);
+                    var d = imgData.data;
+                    for (var i = 0; i < d.length; i += 4) {
+                        d[i] = toneLut[d[i]];
+                        d[i + 1] = toneLut[d[i + 1]];
+                        d[i + 2] = toneLut[d[i + 2]];
+                    }
+                    streamCtx.putImageData(imgData, 0, 0);
+                    if (Date.now() - t0 > 65) clientLutTooSlow = true;
+                    return;
+                } catch (e) {
+                    clientLutTooSlow = true;
+                }
+            }
+
+            if (expState.swGamma > 1.1) {
+                streamCtx.save();
+                streamCtx.globalCompositeOperation = "screen";
+                var passes = Math.min(2, Math.ceil(expState.swGamma - 0.9));
+                streamCtx.globalAlpha = Math.min(0.55, (expState.swGamma - 1.0) * 0.35);
+                for (var p = 0; p < passes; p++) {
+                    streamCtx.drawImage(streamCanvas, 0, 0);
+                }
+                streamCtx.restore();
+            }
+        }
+
+        // ==========================================
+        // RUNTIME MOTION, AUDIO, BATTERY & WATCHDOG
+        // ==========================================
+        var previousData = null;
+        var isMotionActive = false;
+        var motionUntilTs = 0;
+        var isEncodingFrame = false;
+
+        var currentStream = null;
+        var audioOnlyStream = null;
+        var audioRecorder = null;
+        var audioSupported = false;
+        var audioChunksSent = 0;
+        var audioRecorderNeedsRebuild = false;
+
+        var facingMode = "environment";
+        var cameraInitRetries = 0;
+        var cameraInitializing = false;
+        var lastGoodFrameTs = 0;
+        var requiresUserAction = false;
+
+        var batteryState = { level: null, charging: null };
+        var powerProfile = {
+            name: "Normal",
+            idleDelayMs: 220,
+            activeDelayMs: 200,
+            jpegQuality: 0.78,
+            maxWidth: isKaiOS ? 480 : 800
+        };
+
+        var disconnectedSince = Date.now();
+        var wakeLockSentinel = null;
+        var isBlackout = false;
+        var dimTimer = null;
+        var monitorTimer = null;
+
+        // ==========================================
+        // SOCKET.IO CONNECTION & SERVER COMMANDS
+        // ==========================================
+        var socket = io({
+            reconnection: true,
+            reconnectionAttempts: Infinity,
+            reconnectionDelay: 1000,
+            reconnectionDelayMax: 10000,
+            randomizationFactor: 0.4,
+            timeout: 15000,
+            transports: ["websocket", "polling"]
+        });
+
+        function registerWithServer() {
+            if (!socket.connected) return;
+            var payload = { platform: hwCaps.platform };
+            if (batteryState.level !== null) {
+                payload.battery = { level: batteryState.level, charging: batteryState.charging };
+            }
+            socket.emit("register_camera", payload);
+            emitBatteryStatus();
+            if (currentStream) {
+                socket.emit("camera_capabilities", hwCaps);
+            }
+        }
+
+        socket.on("connect", function() {
+            disconnectedSince = 0;
+            registerWithServer();
+            if (!requiresUserAction) {
+                updateHUD(currentStream ? "Connected • Monitoring" : "Connected • Starting Camera...");
+            } else {
+                updateTelemetryLine();
+            }
+        });
+
+        socket.on("disconnect", function(reason) {
+            disconnectedSince = Date.now();
+            stopAudioRecorderSafely();
+            updateHUD("Disconnected (" + (reason || "offline") + ") • Retrying...");
+        });
+
+        socket.on("connect_error", function() {
+            if (!disconnectedSince) disconnectedSince = Date.now();
+            updateHUD("Link Error • Reconnecting...");
+        });
+
+        socket.on("update_camera_settings", function(data) {
+            if (!data) return;
+            if (typeof data.sensitivity === "number") {
+                motionSensitivity = Math.max(10, Math.min(100, data.sensitivity));
+            }
+        });
+
+        socket.on("auto_exposure_adjust", function(cmd) {
+            if (!cmd) return;
+            if (typeof cmd.swGamma === "number") expState.swGamma = cmd.swGamma;
+            if (typeof cmd.swGain === "number") expState.swGain = cmd.swGain;
+            if (typeof cmd.applyClientLut === "boolean") expState.applyClientLut = cmd.applyClientLut;
+            if (typeof cmd.serverDrawsOverlay === "boolean") expState.serverDrawsOverlay = cmd.serverDrawsOverlay;
+            if (typeof cmd.nightBoostActive === "boolean") expState.nightBoostActive = cmd.nightBoostActive;
+            if (cmd.state) expState.modeLabel = cmd.state;
+
+            rebuildToneLut(expState.swGamma, expState.swGain);
+
+            if (typeof cmd.exposureCompensation === "number") expState.ev = cmd.exposureCompensation;
+            if (typeof cmd.brightness === "number") expState.brightness = cmd.brightness;
+            applyHardwareExposure(expState.ev, expState.brightness);
+            updateTelemetryLine();
+        });
+
+        socket.on("set_force_stream", function(data) {
+            forceStream = Boolean(data && data.enabled);
+            if (!forceStream && !isMotionActive) stopAudioRecorderSafely();
+            updateHUD();
+        });
+
+        window.addEventListener("online", function() {
+            updateHUD("Network Restored • Reconnecting...");
+            if (!socket.connected) {
+                try { socket.connect(); } catch (e) {}
+            }
+        });
+
+        window.addEventListener("offline", function() {
+            disconnectedSince = disconnectedSince || Date.now();
+            stopAudioRecorderSafely();
+            updateHUD("Wi-Fi Offline • Waiting for network...");
+        });
+
+        // ==========================================
+        // BATTERY MONITORING & ADAPTIVE POWER MODES
+        // ==========================================
+        function recomputePowerProfile() {
+            var lvl = batteryState.level;
+            var charging = batteryState.charging === true;
+            var baseWidth = isKaiOS ? 480 : 800;
+
+            if (lvl !== null && !charging && lvl <= 10) {
+                powerProfile = {
+                    name: "Critical Eco",
+                    idleDelayMs: 800,
+                    activeDelayMs: 500,
+                    jpegQuality: 0.54,
+                    maxWidth: 480
+                };
+            } else if (lvl !== null && !charging && lvl <= 20) {
+                powerProfile = {
+                    name: "Power Save",
+                    idleDelayMs: 500,
+                    activeDelayMs: 330,
+                    jpegQuality: 0.66,
+                    maxWidth: Math.min(baseWidth, 640)
+                };
+            } else {
+                powerProfile = {
+                    name: charging ? "Plugged In" : "Normal",
+                    idleDelayMs: 220,
+                    activeDelayMs: 200,
+                    jpegQuality: 0.78,
+                    maxWidth: baseWidth
+                };
+            }
+            updateTelemetryLine();
+        }
+
+        function emitBatteryStatus() {
+            if (!socket.connected || batteryState.level === null) return;
+            socket.emit("battery_status", {
+                level: batteryState.level,
+                charging: batteryState.charging
+            });
+        }
+
+        function initBatteryMonitor() {
+            if (!("getBattery" in navigator)) {
+                recomputePowerProfile();
+                return;
+            }
+            navigator.getBattery().then(function(battery) {
+                function syncBattery() {
+                    batteryState.level = Math.round(battery.level * 100);
+                    batteryState.charging = Boolean(battery.charging);
+                    recomputePowerProfile();
+                    emitBatteryStatus();
+                }
+                syncBattery();
+                battery.addEventListener("levelchange", syncBattery);
+                battery.addEventListener("chargingchange", syncBattery);
+                setInterval(syncBattery, 60000);
+            }).catch(function() { recomputePowerProfile(); });
+        }
+
+        // ==========================================
+        // SCREEN WAKE LOCK & STEALTH UI
+        // ==========================================
+        function requestWakeLock() {
+            if (!("wakeLock" in navigator) || document.visibilityState !== "visible") return;
+            if (typeof window.isSecureContext === "boolean" && !window.isSecureContext) return;
+            navigator.wakeLock.request("screen").then(function(lock) {
+                wakeLockSentinel = lock;
+                lock.addEventListener("release", function() { wakeLockSentinel = null; });
+            }).catch(function() {});
+        }
+
+        function wakeHUDTemporarily() {
+            if (isBlackout || requiresUserAction) return;
+            stage.classList.remove("stealth");
+            clearTimeout(dimTimer);
+            dimTimer = setTimeout(function() {
+                if (!isBlackout && !requiresUserAction) stage.classList.add("stealth");
+            }, 15000);
+        }
+
+        function toggleBlackout(event) {
+            if (event) event.stopPropagation();
+            isBlackout = !isBlackout;
+            if (isBlackout) {
+                stage.classList.remove("stealth");
+                stage.classList.add("blackout");
+                blackoutBtn.textContent = "💡 Wake UI";
+            } else {
+                stage.classList.remove("blackout");
+                blackoutBtn.textContent = "🌑 Blackout";
+                wakeHUDTemporarily();
+            }
+        }
+
+        document.addEventListener("click", function() {
+            requestWakeLock();
+            if (isBlackout) {
+                isBlackout = false;
+                stage.classList.remove("blackout");
+                blackoutBtn.textContent = "🌑 Blackout";
+            }
+            wakeHUDTemporarily();
+        });
+
+        document.addEventListener("visibilitychange", function() {
+            if (document.visibilityState === "visible") {
+                requestWakeLock();
+                if (!socket.connected && navigator.onLine) {
+                    try { socket.connect(); } catch (e) {}
+                }
+                if (video.srcObject && video.paused) video.play().catch(function() {});
+            }
+        });
+
+        // ==========================================
+        // HARDWARE CAPABILITIES & SAFE EXPOSURE CONTROL
+        // ==========================================
+        function inspectAndReportCapabilities(stream) {
+            hwCaps.has_ev = false;
+            hwCaps.has_brightness = false;
+            hwCaps.has_continuous_mode = false;
+            lastAppliedEv = null;
+            lastAppliedBr = null;
+
+            var vTrack = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+            if (vTrack && typeof vTrack.getCapabilities === "function") {
+                try {
+                    var caps = vTrack.getCapabilities() || {};
+                    var settings = (typeof vTrack.getSettings === "function") ? (vTrack.getSettings() || {}) : {};
+
+                    if (Array.isArray(caps.exposureMode) && caps.exposureMode.indexOf("continuous") !== -1) {
+                        hwCaps.has_continuous_mode = true;
+                    }
+                    if (caps.exposureCompensation && typeof caps.exposureCompensation.max === "number") {
+                        hwCaps.has_ev = caps.exposureCompensation.max > caps.exposureCompensation.min;
+                        hwCaps.ev_min = caps.exposureCompensation.min;
+                        hwCaps.ev_max = caps.exposureCompensation.max;
+                        hwCaps.ev_step = caps.exposureCompensation.step || 0.25;
+                        hwCaps.current_ev = typeof settings.exposureCompensation === "number" ? settings.exposureCompensation : 0;
+                    }
+                    if (caps.brightness && typeof caps.brightness.max === "number") {
+                        hwCaps.has_brightness = caps.brightness.max > caps.brightness.min;
+                        hwCaps.br_min = caps.brightness.min;
+                        hwCaps.br_max = caps.brightness.max;
+                        hwCaps.br_step = caps.brightness.step || 1;
+                        hwCaps.current_brightness = settings.brightness;
+                    }
+                } catch (e) {}
+            }
+
+            if (socket.connected) {
+                socket.emit("camera_capabilities", hwCaps);
+            }
+            updateTelemetryLine();
+        }
+
+        function applyHardwareExposure(targetEv, targetBrightness) {
+            if (!currentStream) return;
+            var vTrack = currentStream.getVideoTracks()[0];
+            if (!vTrack || typeof vTrack.applyConstraints !== "function") return;
+
+            var adv = {};
+            var changed = false;
+
+            if (hwCaps.has_ev && typeof targetEv === "number") {
+                var clampedEv = Math.max(hwCaps.ev_min, Math.min(hwCaps.ev_max, targetEv));
+                if (hwCaps.ev_step > 0) {
+                    clampedEv = Math.round(clampedEv / hwCaps.ev_step) * hwCaps.ev_step;
+                    clampedEv = Number(clampedEv.toFixed(3));
+                }
+                if (lastAppliedEv === null || Math.abs(clampedEv - lastAppliedEv) >= 0.05) {
+                    if (hwCaps.has_continuous_mode) adv.exposureMode = "continuous";
+                    adv.exposureCompensation = clampedEv;
+                    lastAppliedEv = clampedEv;
+                    changed = true;
+                }
+            } else if (hwCaps.has_brightness && typeof targetBrightness === "number") {
+                var clampedBr = Math.max(hwCaps.br_min, Math.min(hwCaps.br_max, targetBrightness));
+                if (lastAppliedBr === null || Math.abs(clampedBr - lastAppliedBr) >= 1) {
+                    adv.brightness = clampedBr;
+                    lastAppliedBr = clampedBr;
+                    changed = true;
+                }
+            }
+
+            if (!changed) return;
+            exposureSettleUntil = Date.now() + 1100;
+
+            try {
+                vTrack.applyConstraints({ advanced: [adv] }).catch(function() {
+                    if (adv.exposureCompensation !== undefined) {
+                        vTrack.applyConstraints({
+                            advanced: [{ exposureCompensation: adv.exposureCompensation }]
+                        }).catch(function() {});
+                    }
+                });
+            } catch (e) {}
+        }
+
+        // ==========================================
+        // KAIOS + ANDROID SAFE AUDIO RECORDER ENGINE
+        // ==========================================
+        function emitAudioBlobSafely(blob) {
+            if (!blob || blob.size <= 0 || !socket.connected) return;
+            if (typeof blob.arrayBuffer === "function") {
+                blob.arrayBuffer().then(function(buf) {
+                    if (socket.connected) {
+                        audioChunksSent++;
+                        socket.emit("audio_chunk", buf);
+                    }
+                }).catch(function() {
+                    if (socket.connected) {
+                        audioChunksSent++;
+                        socket.emit("audio_chunk", blob);
+                    }
+                });
+            } else if (typeof FileReader !== "undefined") {
+                // KaiOS Gecko 48 safe binary conversion for Socket.IO 4.7.2
+                try {
+                    var reader = new FileReader();
+                    reader.onload = function() {
+                        if (reader.result && socket.connected) {
+                            audioChunksSent++;
+                            socket.emit("audio_chunk", reader.result);
+                        }
+                    };
+                    reader.onerror = function() {
+                        if (socket.connected) {
+                            audioChunksSent++;
+                            socket.emit("audio_chunk", blob);
+                        }
+                    };
+                    reader.readAsArrayBuffer(blob);
+                } catch (e) {
+                    audioChunksSent++;
+                    socket.emit("audio_chunk", blob);
+                }
+            } else {
+                audioChunksSent++;
+                socket.emit("audio_chunk", blob);
+            }
+        }
+
+        function createFreshAudioRecorder() {
+            if (!audioOnlyStream || typeof MediaRecorder === "undefined") {
+                audioSupported = false;
+                audioRecorder = null;
+                return false;
+            }
+
+            var rec = null;
+            // On KaiOS, bare constructor lets Gecko 48 pick its native working Ogg/Opus encoder
+            if (!isKaiOS && typeof MediaRecorder.isTypeSupported === "function") {
+                var opts = null;
+                if (MediaRecorder.isTypeSupported('audio/webm; codecs="opus"')) {
+                    opts = { mimeType: 'audio/webm; codecs="opus"' };
+                } else if (MediaRecorder.isTypeSupported("audio/webm")) {
+                    opts = { mimeType: "audio/webm" };
+                }
+                if (opts) {
+                    try { rec = new MediaRecorder(audioOnlyStream, opts); } catch (e) { rec = null; }
+                }
+            }
+
+            if (!rec) {
+                try {
+                    rec = new MediaRecorder(audioOnlyStream);
+                } catch (e) {
+                    audioSupported = false;
+                    audioRecorder = null;
+                    return false;
+                }
+            }
+
+            rec.ondataavailable = function(e) {
+                var transmitting = isMotionActive || forceStream;
+                if (e && e.data && e.data.size > 0 && transmitting && socket.connected) {
+                    emitAudioBlobSafely(e.data);
+                }
+            };
+            rec.onerror = function() {
+                audioRecorderNeedsRebuild = true;
+                stopAudioRecorderSafely();
+            };
+
+            audioRecorder = rec;
+            audioSupported = true;
+            audioRecorderNeedsRebuild = false;
+            return true;
+        }
+
+        function startAudioRecorderSafely() {
+            if (!audioSupported) return;
+            if (!audioRecorder || audioRecorderNeedsRebuild) {
+                if (!createFreshAudioRecorder()) return;
+            }
+            if (audioRecorder.state === "inactive") {
+                try {
+                    audioRecorder.start(250);
+                } catch (e) {
+                    if (createFreshAudioRecorder()) {
+                        try { audioRecorder.start(250); } catch (e2) {}
+                    }
+                }
+            }
+        }
+
+        function stopAudioRecorderSafely() {
+            try {
+                if (audioRecorder && audioRecorder.state === "recording") {
+                    audioRecorder.stop();
+                    // Rebuild fresh recorder on KaiOS so next motion starts with clean Ogg BOS header
+                    if (isKaiOS) audioRecorderNeedsRebuild = true;
+                }
+            } catch (e) {
+                audioRecorderNeedsRebuild = true;
+            }
+        }
+
+        function setupAudioRecorder(stream) {
+            var audioTracks = stream.getAudioTracks ? stream.getAudioTracks() : [];
+            if (!audioTracks || audioTracks.length === 0 || typeof MediaRecorder === "undefined") {
+                audioOnlyStream = null;
+                audioRecorder = null;
+                audioSupported = false;
+                return;
+            }
+            try {
+                audioOnlyStream = new MediaStream(audioTracks);
+            } catch (e) {
+                audioOnlyStream = stream;
+            }
+            createFreshAudioRecorder();
+        }
+
+        function releaseCurrentMedia() {
+            var hadStream = Boolean(currentStream);
+            stopAudioRecorderSafely();
+            audioRecorder = null;
+            audioOnlyStream = null;
+            audioSupported = false;
+            previousData = null;
+
+            if (currentStream) {
+                try { currentStream.getTracks().forEach(function(t) { t.stop(); }); } catch (e) {}
+                currentStream = null;
+            }
+            video.srcObject = null;
+            return hadStream;
+        }
+
+        function attachCameraStream(stream) {
+            currentStream = stream;
+            requiresUserAction = false;
+            hideActionCard();
+
+            video.srcObject = stream;
+            video.play().catch(function() {});
+            cameraInitRetries = 0;
+            lastGoodFrameTs = Date.now();
+            cameraWarmupUntil = Date.now() + 1400;
+            previousData = null;
+
+            setupAudioRecorder(stream);
+
+            setTimeout(function() {
+                if (currentStream === stream) inspectAndReportCapabilities(stream);
+            }, 350);
+
+            var vTrack = stream.getVideoTracks()[0];
+            if (vTrack) {
+                vTrack.onended = function() {
+                    updateHUD("Camera Interrupted • Recovering...");
+                    scheduleCameraRecovery();
+                };
+            }
+
+            updateHUD(socket.connected ? "Connected • Monitoring" : "Camera Ready • Connecting...");
+        }
+
+        function handleCameraInitFailure(err) {
+            var errName = (err && err.name) ? err.name : "";
+            var errMsg = (err && err.message) ? err.message : "";
+            var blockedByHttp =
+                isLanHttpOrigin() &&
+                (!hasModernMediaAPI() || errName === "SecurityError" || errMsg === "SECURE_CONTEXT_REQUIRED");
+
+            if (blockedByHttp) {
+                requiresUserAction = true;
+                updateHUD("HTTPS Required for Android Camera");
+                probeHttpsPort(function(httpsPort) {
+                    if (httpsPort) {
+                        showActionCard(
+                            "Android Requires Secure HTTPS",
+                            "Modern browsers block camera permissions over plain HTTP LAN links. Tap below to open the secure HTTPS node on port " + httpsPort + " (accept the local certificate once).",
+                            true,
+                            false
+                        );
+                    } else {
+                        showActionCard(
+                            "HTTPS Required on This Browser",
+                            "Install 'cryptography' on the server to auto-enable HTTPS port 8443, or allow " + window.location.origin + " under chrome://flags/#unsafely-treat-insecure-origin-as-secure.",
+                            false,
+                            true
+                        );
+                    }
+                });
+                return;
+            }
+
+            if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+                requiresUserAction = true;
+                updateHUD("Camera Permission Blocked");
+                showActionCard(
+                    "Camera Permission Needed",
+                    "Tap below to request access. If previously denied, open site settings in the browser address bar and allow Camera & Microphone.",
+                    false,
+                    true
+                );
+                return;
+            }
+
+            cameraInitRetries++;
+            updateHUD("Camera Error (" + (errName || "retry") + ") • Retrying...");
+            if (cameraInitRetries >= 6) {
+                safePageReload("camera_recovery");
+            } else {
+                scheduleCameraRecovery();
+            }
+        }
+
+        function initCamera(fromUserGesture) {
+            if (cameraInitializing) return;
+            cameraInitializing = true;
+            var hadPreviousStream = releaseCurrentMedia();
+
+            if (!hasModernMediaAPI() && !getLegacyUserMediaFn()) {
+                cameraInitializing = false;
+                handleCameraInitFailure({ name: "SecurityError", message: "SECURE_CONTEXT_REQUIRED" });
+                return;
+            }
+
+            var startDelay = hadPreviousStream ? 450 : 0;
+
+            setTimeout(function() {
+                var firstConstraints = isKaiOS
+                    ? { video: true, audio: true }
+                    : {
+                        video: { facingMode: { ideal: facingMode }, width: { ideal: 640 }, height: { ideal: 480 } },
+                        audio: true
+                    };
+
+                requestUserMediaCompat(firstConstraints)
+                    .catch(function(err) {
+                        if (err && (err.name === "NotAllowedError" || err.name === "SecurityError")) throw err;
+                        return requestUserMediaCompat({ video: true, audio: true });
+                    })
+                    .catch(function(err) {
+                        if (err && (err.name === "NotAllowedError" || err.name === "SecurityError")) throw err;
+                        return requestUserMediaCompat({ video: true, audio: false });
+                    })
+                    .then(function(stream) {
+                        cameraInitializing = false;
+                        attachCameraStream(stream);
+                    })
+                    .catch(function(err) {
+                        cameraInitializing = false;
+                        if (!fromUserGesture && isAndroid && (!err || err.name === "NotAllowedError")) {
+                            requiresUserAction = true;
+                        }
+                        handleCameraInitFailure(err);
+                    });
+            }, startDelay);
+        }
+
+        function userRequestCamera(event) {
+            if (event) event.stopPropagation();
+            requiresUserAction = false;
+            updateHUD("Requesting Camera Permission...");
+            requestWakeLock();
+            initCamera(true);
+        }
+
+        function scheduleCameraRecovery() {
+            if (requiresUserAction) return;
+            var delay = Math.min(15000, 2000 * Math.max(1, cameraInitRetries));
+            setTimeout(function() {
+                if (!cameraInitializing && !requiresUserAction) initCamera(false);
+            }, delay);
+        }
+
+        function checkInitialPermissionsAndStart() {
+            probeHttpsPort();
+            if (navigator.permissions && typeof navigator.permissions.query === "function") {
+                navigator.permissions.query({ name: "camera" }).then(function(status) {
+                    if (status.state === "denied") {
+                        requiresUserAction = true;
+                        updateHUD("Camera Permission Denied");
+                        showActionCard(
+                            "Camera Access Denied",
+                            "Open site settings in your address bar, allow Camera & Microphone, then tap below.",
+                            false,
+                            true
+                        );
+                    } else {
+                        initCamera(false);
+                    }
+                }).catch(function() { initCamera(false); });
+            } else {
+                initCamera(false);
+            }
+        }
+
+        // ==========================================
+        // MOTION DETECTION & SAFE FRAME TRANSMISSION
+        // ==========================================
+        function getMotionThreshold() {
+            if (motionSensitivity <= 50) {
+                return Math.round(16000 + (50 - motionSensitivity) * 600);
+            }
+            return Math.round(16000 - (motionSensitivity - 50) * 250);
+        }
+
+        function formatOverlayClock() {
+            var d = new Date();
+            var pad = function(n) { return n < 10 ? "0" + n : String(n); };
+            return (
+                d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " +
+                pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds())
+            );
+        }
+
+        function ensureStreamCanvasSize(srcW, srcH) {
+            var targetW = srcW;
+            var targetH = srcH;
+            if (targetW > powerProfile.maxWidth) {
+                var ratio = powerProfile.maxWidth / targetW;
+                targetW = Math.round(targetW * ratio);
+                targetH = Math.round(targetH * ratio);
+            }
+            if (streamCanvas.width !== targetW || streamCanvas.height !== targetH) {
+                streamCanvas.width = targetW;
+                streamCanvas.height = targetH;
+            }
+        }
+
+        function emitCanvasFrame() {
+            if (isEncodingFrame || !socket.connected) return;
+            isEncodingFrame = true;
+
+            if (streamCanvas.toBlob) {
+                streamCanvas.toBlob(function(blob) {
+                    isEncodingFrame = false;
+                    if (blob && socket.connected) socket.emit("motion_frame", blob);
+                }, "image/jpeg", powerProfile.jpegQuality);
+            } else {
+                try {
+                    var dataUrl = streamCanvas.toDataURL("image/jpeg", powerProfile.jpegQuality);
+                    var bin = atob(dataUrl.split(",")[1]);
+                    var arr = new Uint8Array(bin.length);
+                    for (var k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+                    if (socket.connected) {
+                        socket.emit("motion_frame", new Blob([arr], { type: "image/jpeg" }));
+                    }
+                } catch (e) {}
+                isEncodingFrame = false;
+            }
+        }
+
+        function monitorTick() {
+            var now = Date.now();
+
+            if (video.videoWidth > 0 && video.videoHeight > 0 && video.readyState >= 2 && !video.paused) {
+                lastGoodFrameTs = now;
+
+                if (now >= cameraWarmupUntil) {
+                    motionCtx.drawImage(video, 0, 0, 64, 48);
+                    var currentData = motionCtx.getImageData(0, 0, 64, 48).data;
+                    var lumaStats = analyzeRawFrameLuma(currentData);
+                    var isDarkRoom = lumaStats.p50 < 45;
+
+                    var transmittingNow = isMotionActive || forceStream;
+                    var telemetryInterval = transmittingNow ? 850 : 4000;
+                    if (socket.connected && (now - lastTelemetrySentTs >= telemetryInterval)) {
+                        lastTelemetrySentTs = now;
+                        socket.emit("exposure_telemetry", {
+                            raw_effective: lumaStats.raw_effective,
+                            raw_p90: lumaStats.p90,
+                            raw_clipped_pct: lumaStats.raw_clipped_pct,
+                            out_effective: lumaStats.out_effective,
+                            out_clipped_pct: lumaStats.raw_clipped_pct,
+                            is_streaming: transmittingNow
+                        });
+                    }
+
+                    if (previousData && now >= exposureSettleUntil) {
+                        var diff = 0;
+                        var gain = isDarkRoom ? 6.0 : 1.0;
+                        for (var j = 0; j < currentData.length; j += 4) {
+                            diff += Math.abs((currentData[j] * gain) - (previousData[j] * gain));
+                        }
+                        if (diff > getMotionThreshold()) {
+                            isMotionActive = true;
+                            motionUntilTs = now + MOTION_HOLD_MS;
+                        }
+                    }
+                    previousData = currentData;
+
+                    if (isMotionActive && now > motionUntilTs) {
+                        isMotionActive = false;
+                    }
+
+                    var shouldTransmit = (isMotionActive || forceStream) && socket.connected;
+
+                    if (shouldTransmit) {
+                        startAudioRecorderSafely();
+
+                        // Only draw onto streamCanvas when previous toBlob encode has finished
+                        if (!isEncodingFrame) {
+                            ensureStreamCanvasSize(video.videoWidth, video.videoHeight);
+                            streamCtx.drawImage(video, 0, 0, streamCanvas.width, streamCanvas.height);
+
+                            applyClientToneMap();
+
+                            if (!expState.serverDrawsOverlay) {
+                                streamCtx.fillStyle = "#000000";
+                                streamCtx.fillRect(6, streamCanvas.height - 24, 152, 18);
+                                streamCtx.fillStyle = "#ffffff";
+                                streamCtx.font = "bold 12px monospace";
+                                streamCtx.fillText(formatOverlayClock(), 12, streamCanvas.height - 11);
+
+                                if (expState.nightBoostActive || isDarkRoom) {
+                                    streamCtx.fillStyle = "#000000";
+                                    streamCtx.fillRect(6, 6, 146, 20);
+                                    streamCtx.fillStyle = "#22c55e";
+                                    streamCtx.font = "bold 12px Arial";
+                                    var nvTag = hwCaps.has_ev
+                                        ? "SMART NIGHT EV" + (expState.ev >= 0 ? "+" : "") + expState.ev.toFixed(1)
+                                        : "SMART WDR NIGHT";
+                                    streamCtx.fillText(nvTag, 10, 20);
+                                }
+                            }
+
+                            emitCanvasFrame();
+                        }
+
+                        if (isMotionActive) {
+                            updateHUD(isDarkRoom ? "Night Motion • Streaming" : "Motion Detected • Streaming");
+                        } else {
+                            updateHUD("Live View Active • Streaming");
+                        }
+                    } else {
+                        stopAudioRecorderSafely();
+                        if (socket.connected) updateHUD("Monitoring • Standby");
+                    }
+                }
+            }
+
+            var nextDelay = (isMotionActive || forceStream) ? powerProfile.activeDelayMs : powerProfile.idleDelayMs;
+            monitorTimer = setTimeout(monitorTick, nextDelay);
+        }
+
+        // ==========================================
+        // WATCHDOG: KAIOS-SAFE CONNECTION & CAMERA HEALTH
+        // ==========================================
+        function runWatchdog() {
+            var now = Date.now();
+
+            if (!socket.connected && navigator.onLine && disconnectedSince) {
+                var downMs = now - disconnectedSince;
+                if (downMs > 45000) {
+                    httpGetJson("/api/health?_=" + now, function() {
+                        if (!socket.connected) {
+                            if (downMs > 90000 && !requiresUserAction) {
+                                safePageReload("socket_watchdog");
+                            } else {
+                                try { socket.disconnect(); socket.connect(); } catch (e) {}
+                            }
+                        }
+                    });
+                } else if (downMs > 15000) {
+                    try { socket.connect(); } catch (e) {}
+                }
+            }
+
+            if (!cameraInitializing && !requiresUserAction) {
+                var trackDead = false;
+                if (!currentStream) {
+                    trackDead = true;
+                } else {
+                    var vTracks = currentStream.getVideoTracks ? currentStream.getVideoTracks() : [];
+                    if (!vTracks.length) {
+                        trackDead = true;
+                    } else if (typeof vTracks[0].readyState === "string" && vTracks[0].readyState === "ended") {
+                        trackDead = true;
+                    }
+                }
+                if (trackDead || (lastGoodFrameTs > 0 && now - lastGoodFrameTs > 25000)) {
+                    updateHUD("Camera Stalled • Restarting...");
+                    initCamera(false);
+                }
+            }
+        }
+
+        // ==========================================
+        // HUD & USER ACTIONS
+        // ==========================================
+        function updateTelemetryLine() {
+            var linkLabel = socket.connected ? "Online" : (navigator.onLine ? "Reconnecting" : "Offline");
+            var batLabel = batteryState.level === null
+                ? "--%"
+                : (batteryState.charging ? "⚡" : "") + batteryState.level + "%";
+            var expLabel = hwCaps.has_ev
+                ? "EV " + (expState.ev >= 0 ? "+" : "") + expState.ev.toFixed(1) + " / G" + expState.swGamma.toFixed(1)
+                : "WDR G" + expState.swGamma.toFixed(1);
+            var protoLabel = window.location.protocol === "https:" ? "HTTPS" : "HTTP";
+            var audioLabel = audioSupported ? ("Mic: " + audioChunksSent) : "No Mic";
+
+            telemetryText.textContent =
+                "Link: " + linkLabel + " (" + protoLabel + ")" +
+                " • Battery: " + batLabel +
+                " • " + audioLabel +
+                " • Exp: " + expLabel + " (" + expState.modeLabel + ")";
+        }
+
+        function updateHUD(overrideText) {
+            if (overrideText) statusText.textContent = overrideText;
+
+            var transmitting = (isMotionActive || forceStream) && socket.connected;
+            statusDot.className = "status-dot";
+            if (transmitting) {
+                statusDot.classList.add("transmitting");
+            } else if (socket.connected) {
+                if (powerProfile.name === "Power Save" || powerProfile.name === "Critical Eco") {
+                    statusDot.classList.add("eco");
+                } else {
+                    statusDot.classList.add("connected");
+                }
+            }
+            updateTelemetryLine();
+        }
+
+        function manualReconnect(event) {
+            if (event) event.stopPropagation();
+            updateHUD("Forcing Reconnect...");
+            try { socket.disconnect(); socket.connect(); } catch (e) {}
+            wakeHUDTemporarily();
+        }
+
+        function switchCamera(event) {
+            if (event) event.stopPropagation();
+            facingMode = facingMode === "environment" ? "user" : "environment";
+            requiresUserAction = false;
+            updateHUD("Switching Lens...");
+            initCamera(true);
+            wakeHUDTemporarily();
+        }
+
+        function restartCamera(event) {
+            if (event) event.stopPropagation();
+            requiresUserAction = false;
+            updateHUD("Resetting Camera...");
+            initCamera(true);
+            wakeHUDTemporarily();
+        }
+
+        function safePageReload(reason, event) {
+            if (event) event.stopPropagation();
+            if (reason !== "manual") {
+                if (requiresUserAction) return;
+                try {
+                    var lastReload = parseInt(sessionStorage.getItem("last_auto_reload") || "0", 10);
+                    if (Date.now() - lastReload < RELOAD_COOLDOWN_MS) return;
+                    sessionStorage.setItem("last_auto_reload", String(Date.now()));
+                } catch (e) {}
+            }
+            releaseCurrentMedia();
+            window.location.reload();
+        }
+
+        window.addEventListener("beforeunload", function() { releaseCurrentMedia(); });
+
+        // ==========================================
+        // BOOTSTRAP
+        // ==========================================
+        initBatteryMonitor();
+        requestWakeLock();
+        wakeHUDTemporarily();
+        checkInitialPermissionsAndStart();
+        monitorTimer = setTimeout(monitorTick, 500);
+        setInterval(runWatchdog, 15000);
+    </script>
+</body>
+</html>
