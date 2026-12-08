@@ -28,7 +28,7 @@ logging.getLogger("werkzeug").setLevel(logging.ERROR)
 # ==========================================
 # CONFIGURATION
 # ==========================================
-VIEWER_PASSWORD = os.environ.get("CAM_VIEWER_PASSWORD", "sury-admin")
+VIEWER_PASSWORD = os.environ.get("CAM_VIEWER_PASSWORD", "pass")
 SECRET_KEY = os.environ.get("CAM_SECRET_KEY", secrets.token_hex(32))
 
 HOST = "0.0.0.0"
