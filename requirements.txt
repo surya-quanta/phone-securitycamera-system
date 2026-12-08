@@ -1,0 +1,11 @@
+# Core web server and real-time streaming
+Flask>=3.0.0
+Flask-SocketIO>=5.3.6
+Werkzeug>=3.0.0
+simple-websocket>=1.0.0
+
+# Server-side YCbCr WDR night vision, anti-glitch filtering & fast thumbnails
+Pillow>=10.0.0
+
+# Automatic self-signed HTTPS certificate generation for modern Android devices
+cryptography>=42.0.0
