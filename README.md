@@ -76,6 +76,8 @@ For security, set your viewer password through environment variables before laun
 | `CAM_PORT` | `8000` | Primary HTTP port for PC viewers and KaiOS camera nodes. |
 | `CAM_HTTPS_PORT` | `8443` | Parallel HTTPS port automatically enabled for modern Android camera nodes. |
 
+#Also download and and add the ffmpeg/bin location to path variables in Windows.
+#ffmpeg is usually already available by default on Linux
 Launch the server on your LAN:
 
 ```bash
@@ -127,7 +129,7 @@ All recordings endpoints require a valid session token issued during Socket.IO a
 | **Recordings are not saving as MP4** | `ffmpeg` is missing from your system `PATH`. Confirm `ffmpeg -version` runs in the same terminal before starting `server.py`. |
 | **Dark rooms look dim or noisy on KaiOS** | Verify the server startup banner prints `Server WDR + AntiGlitch : ENABLED (Pillow)`. If it shows client fallback, run `pip install Pillow` and restart. |
 | **Phone disconnects when screen sleeps** | Tap the camera screen once to activate Screen Wake Lock, keep the phone browser in the foreground, and use the built-in **Blackout** button to minimize display battery drain while keeping the sensor active. |
-| **Cannot connect from phone over Wi-Fi** | Check Windows Defender Firewall or `ufw` on the server host to permit inbound TCP ports `8000` and `8443`, and disable AP/client isolation on your router if enabled. |
+| **Cannot connect from phone over Wi-Fi (especially on Windows)** | Check Windows Defender Firewall or `ufw` on the server host to permit inbound TCP ports `8000` and `8443`, and disable AP/client isolation on your router if enabled. |
 
 ---
 
